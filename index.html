@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RunCoach · 训练日程</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="version" content="1.1.0"><title>RunCoach · 训练日程</title>
 <style>html{color-scheme:light dark}body{margin:0 auto;max-width:900px}</style></head><body>
 <script>
 const stateKey='runcoach-preview-v1';
@@ -50,8 +50,26 @@ window.openai={widgetState:savedState,async setWidgetState(state){this.widgetSta
 #rc-draft .closet-empty{padding:36px 10px;margin:20px 0;text-align:center;border:1px dashed var(--line);border-radius:14px;background:var(--surface)}
 #rc-draft .closet-empty p{margin:6px 0 18px}
 @container(max-width:540px){#rc-draft .shoe-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px}}
+#rc-draft .day-toggle{min-height:44px;display:inline-flex;justify-content:center;align-items:center;background:none;border:none;color:var(--brand);font-size:13px;font-weight:600;padding:0}
+#rc-draft .day-toggle span{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:5px 10px;white-space:nowrap}
+#rc-draft .day-toggle:hover span,#rc-draft .day-toggle:focus-visible span{border-color:var(--brand)}
+#rc-draft .day-toggle.resume span{color:var(--paper);background:var(--brand);border-color:var(--brand)}
+#rc-draft .item.with-toggle{grid-template-columns:42px minmax(0,1fr) auto 44px auto;gap:5px}
+#rc-draft .item .duration{text-align:right;white-space:nowrap}
+#rc-draft .rest-row{grid-template-columns:42px minmax(0,1fr) auto;gap:5px}
+#rc-draft .today-rail{align-items:center;margin-bottom:6px}
+#rc-draft .rest-card .sub{margin-top:5px}
+#rc-draft .recurrence{margin:-8px 0 12px;color:var(--quiet);font-size:13px}
+#rc-draft .weekend{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#rc-draft .weekend button[aria-pressed=true]{background:var(--brand);color:var(--paper)}
+@container(max-width:365px){
+  #rc-draft .item.with-toggle{grid-template-columns:40px minmax(0,1fr) auto 40px auto;gap:2px}
+  #rc-draft .item.with-toggle .pencil{width:40px}
+  #rc-draft .item.with-toggle .day-toggle span{padding:5px 7px}
+  #rc-draft .item.with-toggle b{font-size:14px}
+}
 </style>
-<header class="head"><span class="brandmark" aria-hidden="true">R</span><span class="wordmark">RunCoach</span><span class="sample">设计预览 · 示例数据</span></header>
+<header class="head"><span class="brandmark" aria-hidden="true">R</span><span class="wordmark">RunCoach</span><span class="sample">v1.1.0 · 设计预览</span></header>
 <nav class="nav" aria-label="训练导航"></nav><main id="rc-body"></main>
 </div>
 <script>
@@ -102,13 +120,24 @@ const alternateSessions={
   2:['拳击','45 分钟','技术','脚步移动与技术练习。','18:30'],
   3:['核心训练','35 分钟','核心','侧桥、死虫与抗旋转练习。','18:30']
 };
-function entryFor(id){
+const easyRun=['轻松跑','30 分钟','跑步','','18:30'];
+const wednesdayRun=[...sessions[1]];
+wednesdayRun[4]='19:30';
+const templates=[...sessions,...Object.values(alternateSessions),easyRun];
+// Keep six template IDs per week. Added workouts use their own IDs and never reuse moved sessions.
+const firstExtraId=1000000;
+function entryFor(id,legacy=false){
+  if(id>=firstExtraId)return {id,day:edits[id].day,s:easyRun};
   const weekIndex=Math.floor(id/sessions.length);
   const offset=id-weekIndex*sessions.length;
-  const alternate=weekIndex%2!==0 && alternateSessions[offset];
-  return {id,day:weekIndex*7+offset,s:alternate || sessions[offset]};
+  const alternate=weekIndex%2!==0;
+  // Put the former Wednesday session on Tuesday and leave Wednesday evening for running.
+  const slot=(!legacy && offset===1)?2:offset;
+  const usual=(alternate && alternateSessions[slot]) || sessions[slot];
+  const s=(!legacy && offset===2)?wednesdayRun:usual;
+  return {id,day:weekIndex*7+offset,s,skip:!legacy && offset===5 && alternate};
 }
-let tab=0, week=0, editing=null, edits={}, completed=new Set();
+let tab=0, week=0, editing=null, edits={}, completed=new Set(), restDays=new Set();
 const sports={
   '跑步':['跑步','轻松跑','目标配速跑','间歇跑','节奏跑','长距离慢跑'],
   '力量与体能':['力量训练','上肢力量','下肢力量','核心训练','HIIT','Hyrox'],
@@ -125,8 +154,16 @@ function apply(saved){
   edits=v.edits && typeof v.edits==='object'?{...v.edits}:{};
   if(!v.edits && Number.isInteger(v.moved) && v.moved>=0 && v.moved<21) edits[0]={day:v.moved};
   completed=new Set(Array.isArray(v.completed)?v.completed:(v.done?[0]:[]));
+  restDays=new Set(Array.isArray(v.restDays)?v.restDays:[]);
+  // Freeze earlier edits and check-ins before applying the new weekly templates.
+  if(!v.scheduleVersion){
+    for(const id of new Set([...completed,...Object.keys(edits).map(Number)])){
+      const {day,title,time,minutes,notes,estimated}=planned(entryFor(id,true));
+      edits[id]={day,title,time,minutes,notes,estimated};
+    }
+  }
 }
-function save(){window.openai?.setWidgetState?.({privateContent:{tab,week,edits,completed:[...completed]}})?.catch(()=>{})}
+function save(){window.openai?.setWidgetState?.({privateContent:{scheduleVersion:2,tab,week,edits,completed:[...completed],restDays:[...restDays]}})?.catch(()=>{})}
 function escapeHTML(value){
   const span=document.createElement('span');
   span.textContent=String(value);
@@ -140,16 +177,18 @@ function planned(entry){
   // Earlier versions stored kilometres in amount for these two template slots.
   const distanceOnly=running && saved.minutes==null;
   workout.minutes=saved.minutes ?? (running ? parseFloat(load) : saved.amount ?? parseFloat(load));
-  workout.estimated=distanceOnly;
+  workout.estimated=saved.estimated ?? distanceOnly;
   return workout;
 }
 function duration(e){return (e.estimated?'约 ':'')+e.minutes+' 分钟'}
-function ordered(){
-  // Include workouts moved into this window and older check-ins for the activity log.
+function allWorkouts(){
+  // Include paused workouts, workouts moved into this window and older check-ins for the log.
   const ids=new Set([...completed,...Object.keys(edits).map(Number)]);
   const firstId=monday/7*sessions.length;
   for(let i=0;i<3*sessions.length;i++)ids.add(firstId+i);
-  return [...ids].map(id=>planned(entryFor(id)))
+  return [...ids].map(id=>entryFor(id))
+    .filter(entry=>!entry.skip || edits[entry.id] || completed.has(entry.id))
+    .map(planned)
     .sort((a,b)=>a.day-b.day || a.time.localeCompare(b.time) || a.id-b.id);
 }
 function pencil(e){
@@ -157,28 +196,41 @@ function pencil(e){
 }
 function header(sub,title){return '<div class="title"><div class="mono">'+sub+'</div><h1>'+title+'</h1></div>'}
 function row(date,title,detail,side=''){return '<div class="item"><span class="dt">'+date+'</span><div><b>'+title+'</b><div class="sub">'+detail+'</div></div><span class="sub">'+side+'</span></div>'}
-function scheduledRow(e){
-  const side=(completed.has(e.id)?'已完成 · ':'')+duration(e);
-  return '<div class="item editable"><span class="dt">'+stamp(e.day)+'</span><div><b>'+escapeHTML(e.title)+'</b><div class="sub">'+weekday(e.day)+' · '+e.time+'</div></div><span class="sub">'+side+'</span>'+pencil(e)+'</div>';
+function dayToggle(day,active,compact=false){
+  const label=active?'改为休息日':'改为运动日';
+  const text=compact && active?'休息':label;
+  return '<button type="button" class="day-toggle'+(active?'':' resume')+'" data-toggle-day="'+day+'" aria-label="'+stamp(day)+' '+label+'" title="'+label+'"><span>'+text+'</span></button>';
+}
+function restHint(day,all){
+  const paused=all.filter(e=>e.day===day);
+  if(!paused.length)return '';
+  return '可恢复'+(paused.length===1?'「'+escapeHTML(paused[0].title)+'」':paused.length+' 项训练')+(paused.some(e=>completed.has(e.id))?' · 打卡已保留':'');
+}
+function scheduledRow(e,toggle=false){
+  const side=(completed.has(e.id)?'已完成<br>':'')+duration(e);
+  return '<div class="item editable'+(toggle?' with-toggle':'')+'"><span class="dt">'+stamp(e.day)+'</span><div><b>'+escapeHTML(e.title)+'</b><div class="sub">'+weekday(e.day)+' · '+e.time+'</div></div><span class="sub duration">'+side+'</span>'+pencil(e)+(toggle?dayToggle(e.day,true,true):'')+'</div>';
 }
 function todayCard(e){
   return '<div class="sheet"><div class="line"><span class="mono">'+e.time+'　/　'+duration(e)+'</span><span class="sub">'+(completed.has(e.id)?'已完成':'待训练')+'</span></div><div class="line"><h3 class="session-head">'+escapeHTML(e.title)+'</h3>'+pencil(e)+'</div><p class="sub">'+escapeHTML(e.notes)+'</p><div class="actions"><button class="solid" data-done="'+e.id+'">'+(completed.has(e.id)?'撤销打卡':'标记完成')+'</button></div></div>';
 }
 function today(){
-  const all=ordered(), current=all.filter(e=>e.day===todayDay), upcoming=all.filter(e=>e.day>todayDay && e.day<monday+21).slice(0,2);
-  const thisWeek=all.filter(e=>e.day>=monday && e.day<monday+7), finished=thisWeek.filter(e=>completed.has(e.id));
+  const full=allWorkouts(), all=full.filter(e=>!restDays.has(e.day));
+  const current=all.filter(e=>e.day===todayDay), upcoming=all.filter(e=>e.day>todayDay && e.day<monday+21).slice(0,2);
+  const thisWeek=full.filter(e=>e.day>=monday && e.day<monday+7 && (!restDays.has(e.day)||completed.has(e.id))), finished=thisWeek.filter(e=>completed.has(e.id));
   const total=list=>(list.some(e=>e.estimated)?'约 ':'')+list.reduce((sum,e)=>sum+e.minutes,0)+' 分钟';
   const meter=thisWeek.map((_,i)=>'<i class="'+(i<finished.length?'filled':'')+'"></i>').join('');
   return header(dateOf(todayDay).toISOString().slice(0,10).replaceAll('-','.')+'　/　'+weekday(todayDay)+' · 上海时间','今天的训练')+'<section class="hero" aria-label="跑步目标"><div class="heroText"><div class="mono">目标赛事　/　12.20</div><div class="goal">10K<span>＋ 力量</span></div><div class="heroFoot">目标配速 <b>5′30″/km</b>　·　完赛 <b>55:00</b></div></div><div class="plate">'+iconArt+'</div></section>'
-  +'<div class="cols"><section><div class="rail"><h2>今日安排</h2><span class="mono">'+stamp(todayDay).replace('/',' / ')+'</span></div>'
-  +(current.length?current.map(todayCard).join(''):'<div class="sheet"><h3>休息日</h3></div>')
-  +'</section><section><div class="rail"><h2>本周进度</h2><span class="mono">'+range(monday,monday+6)+'</span></div><div class="line"><span class="metric">'+finished.length+' / '+thisWeek.length+'</span><span class="sub">次训练</span></div><div class="meter" aria-hidden="true">'+meter+'</div><div class="sub">已完成 '+total(finished)+'　/　计划 '+total(thisWeek)+'</div><h3 class="minor">接下来</h3>'+upcoming.map(scheduledRow).join('')+'</section></div>';
+  +'<div class="cols"><section><div class="rail today-rail"><h2>今日安排</h2>'+dayToggle(todayDay,current.length>0)+'</div>'
+  +(current.length?current.map(todayCard).join(''):'<div class="sheet rest-card"><h3>休息日</h3><p class="sub">'+(restHint(todayDay,full)||'今天没有安排训练。')+'</p></div>')
+  +'</section><section><div class="rail"><h2>本周进度</h2><span class="mono">'+range(monday,monday+6)+'</span></div><div class="line"><span class="metric">'+finished.length+' / '+thisWeek.length+'</span><span class="sub">次训练</span></div><div class="meter" aria-hidden="true">'+meter+'</div><div class="sub">已完成 '+total(finished)+'　/　计划 '+total(thisWeek)+'</div><h3 class="minor">接下来</h3>'+upcoming.map(e=>scheduledRow(e)).join('')+'</section></div>';
 }
 function schedule(){
-  const all=ordered();
-  return header(range(monday,monday+20),'三周排程')+'<div class="weeks">'+['本周','下周','第三周'].map((w,i)=>'<button data-week="'+i+'" aria-pressed="'+(i===week)+'">'+w+'</button>').join('')+'</div>'+days.map((d,i)=>{
-    const n=monday+week*7+i, list=all.filter(e=>e.day===n);
-    return list.length?list.map(scheduledRow).join(''):row(stamp(n),'休息日',d);
+  const full=allWorkouts();
+  return header(range(monday,monday+20),'三周排程')+'<p class="recurrence">周三 19:30 跑步 · 隔周周末长距离慢跑</p><div class="weeks">'+['本周','下周','第三周'].map((w,i)=>'<button data-week="'+i+'" aria-pressed="'+(i===week)+'">'+w+'</button>').join('')+'</div>'+days.map((d,i)=>{
+    const n=monday+week*7+i, list=restDays.has(n)?[]:full.filter(e=>e.day===n);
+    if(list.length)return list.map((e,j)=>scheduledRow(e,j===0)).join('');
+    const hint=restHint(n,full);
+    return '<div class="item rest-row"><span class="dt">'+stamp(n)+'</span><div><b>休息日</b><div class="sub">'+d+(hint?' · '+hint:'')+'</div></div>'+dayToggle(n,false)+'</div>';
   }).join('');
 }
 function sportOptions(){
@@ -198,9 +250,9 @@ function changeSport(form){
   fields.title.disabled=!custom;
   fields.title.required=custom;
   fields.title.closest('label').hidden=!custom;
-  const original=planned(entryFor(editing));
+  const original=editing;
   if(form.dataset.defaultNotes===fields.notes.value){
-    const chosen=sessions.concat(Object.values(alternateSessions)).find(row=>row[0]===fields.sport.value);
+    const chosen=templates.find(row=>row[0]===fields.sport.value);
     fields.notes.value=selectedTitle(fields)===original.title?original.notes:chosen?.[3] || '';
     form.dataset.defaultNotes=fields.notes.value;
   }
@@ -214,16 +266,31 @@ function editor(e){
     const day=monday+i;
     return '<option value="'+day+'" '+(day===e.day?'selected':'')+'>'+stamp(day)+' '+weekday(day)+'</option>';
   }).join('');
-  return header(tab===1?'三周排程':'今天的训练','编辑活动')+'<form class="sheet"><div class="form-fields">'
+  return header(tab===1?'三周排程':'今天的训练',e.adding?'添加活动':'编辑活动')+'<form class="sheet"><div class="form-fields">'
     +'<label class="full">运动类型<select name="sport" aria-label="运动类型">'+sportOptions()+'</select></label>'
     +'<label class="full" hidden>自定义运动名称<input name="title" maxlength="36" placeholder="输入运动名称" disabled></label>'
     +'<label>日期<select name="day" aria-label="日期">'+options+'</select></label><div class="time-block"><label for="rc-start-time">开始时间（上海）</label><div class="time-row"><input id="rc-start-time" name="time" type="time" required><button type="button" class="plain" data-calendar>加入日历</button></div></div><p class="full sub" data-calendar-status role="status" hidden></p>'
+    +'<div class="full weekend" hidden><span class="sub">本次长跑</span><button class="plain" type="button" data-weekend="5"></button><button class="plain" type="button" data-weekend="6"></button></div>'
+    +'<p class="full sub" data-resume-note hidden></p>'
     +'<label>时长（分钟）<input name="minutes" type="number" inputmode="numeric" min="1" step="1" max="1440" required></label>'
     +'<label class="full">训练备注<textarea name="notes" rows="3" maxlength="120"></textarea></label></div>'
-    +'<div class="actions"><button class="solid" type="submit">保存修改</button><button class="plain" type="button" data-cancel>取消</button></div></form>';
+    +'<div class="actions"><button class="solid" type="submit">'+(e.adding?'保存活动':'保存修改')+'</button><button class="plain" type="button" data-cancel>取消</button></div></form>';
+}
+function updateDayOptions(form){
+  const fields=form.elements, day=Number(fields.day.value);
+  const weekend=form.querySelector('.weekend');
+  weekend.hidden=fields.sport.value!=='长距离慢跑';
+  for(const button of weekend.querySelectorAll('button')){
+    const target=Math.floor(day/7)*7+Number(button.dataset.weekend);
+    button.textContent=weekday(target)+' '+stamp(target);
+    button.setAttribute('aria-pressed',target===day);
+  }
+  const notice=form.querySelector('[data-resume-note]');
+  notice.hidden=!restDays.has(day);
+  notice.textContent=notice.hidden?'':'保存后会同时恢复这天原有的训练。';
 }
 function activityLog(){
-  const logs=ordered().filter(e=>completed.has(e.id)).reverse();
+  const logs=allWorkouts().filter(e=>completed.has(e.id)).reverse();
   return header('TRAINING LOG','活动记录')+logs.map(e=>row(stamp(e.day),escapeHTML(e.title),e.time+' · 手动打卡',duration(e))).join('')
     +row('12/12','长距离慢跑','户外跑步 · 日常训练鞋','70 分钟')
     +row('12/11','篮球','室内球场 · 篮球鞋','60 分钟')
@@ -386,13 +453,13 @@ function render(){
   nav.innerHTML=tabs.map((t,i)=>'<button aria-pressed="'+(i===tab)+'" data-tab="'+i+'">'+t+'</button>').join('');
   if(tab===3){showCloset();return}
   if(editing===null){body.innerHTML=tab===0?today():tab===1?schedule():activityLog();return}
-  const e=planned(entryFor(editing));
+  const e=editing;
   body.innerHTML=editor(e);
   const fields=body.querySelector('form').elements;
   for(const key of ['time','minutes','notes'])fields[key].value=e[key];
   fields.sport.value=e.title;
   fields.title.value=presetNames.has(e.title)?'':e.title;
-  const templateNotes=sessions.concat(Object.values(alternateSessions)).some(row=>row[3]===e.notes);
+  const templateNotes=templates.some(row=>row[3]===e.notes);
   if(templateNotes || !e.notes)fields.sport.form.dataset.defaultNotes=e.notes;
   if(!presetNames.has(e.title)){
     fields.sport.value='';
@@ -400,6 +467,7 @@ function render(){
     fields.title.disabled=false;
     fields.title.required=true;
   }
+  updateDayOptions(fields.sport.form);
 }
 function calendarText(value){
   return String(value).replaceAll('\\','\\\\').replace(/\r\n?|\n/g,'\\n').replaceAll(';','\\;').replaceAll(',','\\,');
@@ -426,7 +494,7 @@ function prepareCalendar(form){
   const day=Number(fields.day.value);
   const date=dateOf(day);
   const start=new Date(date.toISOString().slice(0,10)+'T'+fields.time.value+':00+08:00');
-  const e=planned(entryFor(editing));
+  const e=editing;
   const description=[fields.minutes.value+' 分钟',fields.notes.value.trim()].filter(Boolean).join('\n');
   const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//RunCoach//Training Calendar//ZH','CALSCALE:GREGORIAN','BEGIN:VEVENT',
     'UID:runcoach-20261214-'+e.id+'@runcoach.invalid','DTSTAMP:'+calendarStamp(new Date()),'DTSTART:'+calendarStamp(start)];
@@ -453,21 +521,45 @@ function prepareCalendar(form){
   setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 
+function openEditor(workout){
+  editing=workout;
+  render();
+  const fields=body.querySelector('form').elements;
+  if(fields.title.disabled)fields.sport.focus();else fields.title.focus();
+}
+function toggleDay(day){
+  const entries=allWorkouts().filter(e=>e.day===day);
+  if(restDays.has(day))restDays.delete(day);
+  else if(entries.length)restDays.add(day);
+  else{
+    let id=firstExtraId;
+    while(edits[id])id++;
+    openEditor({...planned({id,day,s:easyRun}),adding:true});
+    return;
+  }
+  render();save();
+  body.querySelector('[data-toggle-day="'+day+'"]')?.focus({preventScroll:true});
+}
 function closeEditor(){
-  const id=editing;
+  const {id,day}=editing;
   editing=null;
   render();
-  (body.querySelector('[data-edit="'+id+'"]') || nav.querySelector('[aria-pressed=true]')).focus();
+  (body.querySelector('[data-edit="'+id+'"]') || body.querySelector('[data-toggle-day="'+day+'"]') || nav.querySelector('[aria-pressed=true]')).focus();
 }
 root.addEventListener('click',event=>{
   const button=event.target.closest('button');
   if(!button)return;
   const action=button.dataset;
+  if(action.toggleDay!==undefined){toggleDay(Number(action.toggleDay));return}
+  if(action.weekend!==undefined){
+    const day=button.form.elements.day;
+    day.value=Math.floor(Number(day.value)/7)*7+Number(action.weekend);
+    day.dispatchEvent(new Event('input',{bubbles:true}));
+    updateDayOptions(button.form);
+    return;
+  }
   if(action.edit!==undefined){
-    editing=Number(action.edit);
-    render();
-    const fields=body.querySelector('form').elements;
-    if(fields.title.disabled)fields.sport.focus();else fields.title.focus();
+    openEditor(planned(entryFor(Number(action.edit))));
     return;
   }
   if(action.calendar!==undefined){prepareCalendar(button.form);return}
@@ -482,6 +574,7 @@ root.addEventListener('click',event=>{
 });
 root.addEventListener('change',event=>{
   if(event.target.name==='sport')changeSport(event.target.form);
+  if(['sport','day'].includes(event.target.name))updateDayOptions(event.target.form);
 });
 root.addEventListener('input',event=>{
   const status=body.querySelector('[data-calendar-status]');
@@ -494,10 +587,11 @@ root.addEventListener('submit',event=>{
   const fields=event.target.elements;
   const day=Number(fields.day.value), title=selectedTitle(fields);
   if(!title){fields.title.setCustomValidity('请输入活动名称');fields.title.reportValidity();return}
-  if(ordered().filter(e=>e.id!==editing && e.day===day).length>=3){
+  if(allWorkouts().filter(e=>e.id!==editing.id && e.day===day).length>=3){
     fields.day.setCustomValidity('这天已有三项活动，请选其他日期。');fields.day.reportValidity();return;
   }
-  edits[editing]={day,title,time:fields.time.value,minutes:Number(fields.minutes.value),notes:fields.notes.value.trim()};
+  restDays.delete(day);
+  edits[editing.id]={day,title,time:fields.time.value,minutes:Number(fields.minutes.value),notes:fields.notes.value.trim()};
   if(tab===1)week=Math.max(0,Math.min(2,Math.floor((day-monday)/7)));
   closeEditor();save();
 });
